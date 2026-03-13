@@ -1,0 +1,207 @@
+# Flink 流批一体 Demo - 基础组件
+# 使用方式：在 docker 目录下执行 docker-compose up -d
+
+version: "3.8"
+
+services:
+  # ---------- 网络：所有服务同网 ----------
+  # 使用默认 network 或下面自定义
+  # networks: 可后续加
+
+  # ---------- MySQL：业务库 + 后续给 Hive Metastore 用 ----------
+  mysql:
+    image: mysql:5.7
+    container_name: demo-mysql
+    hostname: mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: 123456
+      MYSQL_DATABASE: flink_demo
+      MYSQL_USER: flink
+      MYSQL_PASSWORD: flink123
+      LANG: C.UTF-8
+    ports:
+      - "3306:3306"
+    volumes:
+      - ./data/mysql:/var/lib/mysql
+      # 后续可挂载 my.cnf、init SQL
+      - ../mysql/conf/my.cnf:/etc/mysql/conf.d/custom.cnf
+      - ../mysql/init:/docker-entrypoint-initdb.d
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p123456"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ---------- Zookeeper（Kafka 依赖） ----------
+  zookeeper:
+    image: wurstmeister/zookeeper:latest
+    container_name: demo-zookeeper
+    hostname: zookeeper
+    ports:
+      - "2181:2181"
+    volumes:
+      - ./data/zookeeper:/data
+  # ---------- Kafka ----------
+  kafka:
+    image: wurstmeister/kafka:latest
+    container_name: demo-kafka
+    hostname: kafka
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+    volumes:
+      - ./data/kafka:/kafka
+
+  # ---------- HDFS NameNode ----------
+  namenode:
+    image: bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
+    container_name: demo-namenode
+    hostname: namenode
+    environment:
+      - CLUSTER_NAME=demo-cluster
+      - CORE_CONF_fs_defaultFS=hdfs://namenode:8020
+      - CORE_CONF_hadoop_http_staticuser=root
+      - CORE_CONF_hadoop_proxyuser_hue_hosts=*
+      - CORE_CONF_hadoop_proxyuser_hue_groups=*
+      - HDFS_CONF_dfs_webhdfs_enabled=true
+      - HDFS_CONF_dfs_support_append=true
+      - HDFS_CONF_dfs_permissions_enabled=false
+    ports:
+      - "9870:9870"   # Web UI
+      - "8020:8020"   # HDFS RPC
+    volumes:
+      - ./data/hdfs/namenode:/hadoop/dfs/name
+
+    # ---------- Hive Metastore（元数据存 MySQL，表数据存 HDFS）----------
+  hive-metastore:
+    image: apache/hive:3.1.3
+    container_name: demo-hive-metastore
+    hostname: hive-metastore
+    command: ["/opt/hive/bin/hive", "--service", "metastore"]
+    environment:
+      SERVICE_NAME: metastore
+      DB_DRIVER: mysql
+      SERVICE_OPTS: "-Dhive.metastore.uris=thrift://hive-metastore:9083"
+      IS_RESUME: "true"
+      # 连 MySQL 的 hive_metastore 库（需先在 MySQL 里建好该库）
+      METASTORE_DB_HOST: mysql
+      METASTORE_DB_PORT: "3306"
+      METASTORE_DB_NAME: hive_metastore
+      METASTORE_DB_DRIVER: com.mysql.jdbc.Driver
+      METASTORE_DB_USER: root
+      METASTORE_DB_PASSWD: "123456"
+      # Hive 数据存 HDFS
+      AWS_ACCESS_KEY_ID: "unused"
+      AWS_SECRET_ACCESS_KEY: "unused"
+      CORE_SITE_CONF_fs_defaultFS: "hdfs://namenode:8020"
+      HIVE_SITE_CONF_hive_metastore_warehouse_dir: "hdfs://namenode:8020/user/hive/warehouse"
+      HIVE_SITE_CONF_hive_metastore_uris: "thrift://hive-metastore:9083"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      namenode:
+        condition: service_started
+    ports:
+      - "9083:9083"
+    volumes:
+       - /home/landedimei/data-dev-learning/demos/flink-stream-batch-demo/hive/conf/hive-site.xml:/opt/hive/conf/hive-site.xml
+       - ../hive/lib/mysql-connector-java-5.1.49.jar:/opt/hive/lib/mysql-connector-java-5.1.49.jar
+  
+  hive-server:
+    image: apache/hive:3.1.3
+    container_name: demo-hive-server
+    hostname: hive-server
+    command: ["hive", "--service", "hiveserver2"]
+    environment:
+      SERVICE_NAME: hiveserver2
+      HIVE_METASTORE_URIS: "thrift://hive-metastore:9083"
+      SERVICE_OPTS: "-Dhive.metastore.uris=thrift://hive-metastore:9083"
+      CORE_SITE_CONF_fs_defaultFS: "hdfs://namenode:8020"
+      IS_RESUME: "true"
+      AWS_ACCESS_KEY_ID: unused
+      AWS_SECRET_ACCESS_KEY: unused
+    depends_on:
+      - hive-metastore
+      - datanode
+      - namenode
+    ports:
+      - "10000:10000"
+      - "10002:10002"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "nc -z localhost 10000 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    volumes:
+       - /home/landedimei/data-dev-learning/demos/flink-stream-batch-demo/hive/conf/hive-site.xml:/opt/hive/conf/hive-site.xml
+       - ../hive/lib/mysql-connector-java-5.1.49.jar:/opt/hive/lib/mysql-connector-java-5.1.49.jar
+
+
+  # ---------- HDFS DataNode ----------
+  datanode:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    container_name: demo-datanode
+    hostname: datanode
+    depends_on:
+      - namenode
+    environment:
+      - CORE_CONF_fs_defaultFS=hdfs://namenode:8020
+      - CORE_CONF_hadoop_http_staticuser=root
+      - HDFS_CONF_dfs_data_dir=/hadoop/dfs/data
+      - HDFS_CONF_dfs_replication=1
+    volumes:
+      - ./data/hdfs/datanode:/hadoop/dfs/data
+
+  # ---------- Flink JobManager（先用 2.0） ----------
+  flink-jobmanager:
+    image: flink-demo:1.17
+    container_name: demo-flink-jobmanager
+    hostname: jobmanager
+    command: jobmanager
+    ports:
+      - "8081:8081"
+    environment:
+      FLINK_PROPERTIES: "jobmanager.rpc.address: jobmanager\nrest.port: 8081"
+    # volumes:
+    #  - ../flink/lib:/opt/flink/lib
+    depends_on:
+      - namenode
+      - kafka
+      - mysql
+
+  # ---------- Flink TaskManager ----------
+  flink-taskmanager:
+    image: flink-demo:1.17
+    container_name: demo-flink-taskmanager
+    hostname: taskmanager
+    command: taskmanager
+    environment:
+      FLINK_PROPERTIES: "jobmanager.rpc.address: jobmanager"
+    # volumes:
+    #  - ../flink/lib:/opt/flink/lib
+    depends_on:
+      - flink-jobmanager
+
+  # ---------- ClickHouse（流式 DWS 结果） ----------
+  clickhouse:
+    image: clickhouse/clickhouse-server:23.8
+    container_name: demo-clickhouse
+    hostname: clickhouse
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+    environment:
+      CLICKHOUSE_DB: flink_demo
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    volumes:
+      - ./data/clickhouse:/var/lib/clickhouse
+
+
+

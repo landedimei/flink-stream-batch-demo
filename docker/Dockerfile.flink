@@ -1,0 +1,2 @@
+FROM flink:1.17
+COPY flink/lib/*.jar /opt/flink/lib/
