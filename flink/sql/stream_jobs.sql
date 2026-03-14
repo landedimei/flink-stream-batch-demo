@@ -1,4 +1,7 @@
 SET 'execution.runtime-mode' = 'streaming';
+SET 'parallelism.default' = '2';
+SET 'execution.checkpointing.interval' = '60s';
+SET 'execution.checkpointing.mode' = 'EXACTLY_ONCE';
 -- 一个脚本里：多路写入，一次提交
 BEGIN STATEMENT SET;
 -- ========= Job 1: ODS → DWD（写 Kafka） =========
@@ -25,7 +28,7 @@ WHERE o.status <> 'CANCELLED'
 
 -- ========= Job 2: DWD → DWS（写 ClickHouse） =========
 
- INSERT INTO dws_sales_realtime
+INSERT INTO dws_sales_realtime
  SELECT
    category,
    TUMBLE_START(create_time, INTERVAL '1' MINUTE) AS window_start,

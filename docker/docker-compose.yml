@@ -43,6 +43,7 @@ services:
     volumes:
       - ./data/zookeeper:/data
   # ---------- Kafka ----------
+  # 启动前删除 ZK 中可能残留的 /brokers/ids/1001，避免 "node already exists" 导致反复启动失败
   kafka:
     image: wurstmeister/kafka:latest
     container_name: demo-kafka
@@ -57,6 +58,8 @@ services:
       KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
     volumes:
       - ./data/kafka:/kafka
+    # 启动前删除 ZK 残留的 broker 节点，避免 "node already exists" 导致反复失败
+    command: ["sh", "-c", "sleep 5; (echo 'delete /brokers/ids/1001'; echo 'quit') | /opt/kafka/bin/zookeeper-shell.sh zookeeper:2181 2>/dev/null || true; exec start-kafka.sh"]
 
   # ---------- HDFS NameNode ----------
   namenode:
@@ -110,9 +113,9 @@ services:
     ports:
       - "9083:9083"
     volumes:
-       - /home/landedimei/data-dev-learning/demos/flink-stream-batch-demo/hive/conf/hive-site.xml:/opt/hive/conf/hive-site.xml
+       - ../hive/conf/hive-site.xml:/opt/hive/conf/hive-site.xml
        - ../hive/lib/mysql-connector-java-5.1.49.jar:/opt/hive/lib/mysql-connector-java-5.1.49.jar
-  
+
   hive-server:
     image: apache/hive:3.1.3
     container_name: demo-hive-server
@@ -139,7 +142,7 @@ services:
       timeout: 5s
       retries: 5
     volumes:
-       - /home/landedimei/data-dev-learning/demos/flink-stream-batch-demo/hive/conf/hive-site.xml:/opt/hive/conf/hive-site.xml
+       - ../hive/conf/hive-site.xml:/opt/hive/conf/hive-site.xml
        - ../hive/lib/mysql-connector-java-5.1.49.jar:/opt/hive/lib/mysql-connector-java-5.1.49.jar
 
 
@@ -158,7 +161,7 @@ services:
     volumes:
       - ./data/hdfs/datanode:/hadoop/dfs/data
 
-  # ---------- Flink JobManager（先用 2.0） ----------
+  # ---------- Flink JobManager ----------
   flink-jobmanager:
     image: flink-demo:1.17
     container_name: demo-flink-jobmanager
@@ -168,21 +171,22 @@ services:
       - "8081:8081"
     environment:
       FLINK_PROPERTIES: "jobmanager.rpc.address: jobmanager\nrest.port: 8081"
-    # volumes:
-    #  - ../flink/lib:/opt/flink/lib
+    volumes:
+      - ../flink/sql:/opt/flink/sql
     depends_on:
       - namenode
       - kafka
       - mysql
 
-  # ---------- Flink TaskManager ----------
+  # ---------- Flink TaskManager（4 slot：流 2 并行 + 批 2 并行可同时跑） ----------
   flink-taskmanager:
     image: flink-demo:1.17
     container_name: demo-flink-taskmanager
     hostname: taskmanager
     command: taskmanager
     environment:
-      FLINK_PROPERTIES: "jobmanager.rpc.address: jobmanager"
+      # 4 slot = 流(2) + 批(2)；仅跑流时可把流并行度改为 4
+      FLINK_PROPERTIES: "jobmanager.rpc.address: jobmanager\ntaskmanager.numberOfTaskSlots: 4"
     # volumes:
     #  - ../flink/lib:/opt/flink/lib
     depends_on:

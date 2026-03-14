@@ -1,5 +1,9 @@
 -- ========= 全局配置 =========
 SET 'execution.runtime-mode' = 'streaming';
+-- 流 2 并行 + 批 2 并行共用 4 个 slot；若只跑流可改为 4
+SET 'parallelism.default' = '2';
+SET 'execution.checkpointing.interval' = '60s';
+SET 'execution.checkpointing.mode' = 'EXACTLY_ONCE';
 
 -- ========= ODS 源表（MySQL CDC） =========
 
@@ -68,8 +72,10 @@ CREATE TABLE dwd_order_detail_stream (
   'value.json.fail-on-missing-field' = 'false'
 );
 
--- ========= DWS 聚合表（ClickHouse，经 JDBC） =========
+-- ========= DWS 聚合表（ClickHouse 专用 connector） =========
+-- 注意：url 必须为 clickhouse://host:port，不能写 jdbc:clickhouse://...
 
+-- 流表用 TIMESTAMP(3) 写 ClickHouse DateTime64(3)，保证有数据写入；部分 connector 会显示 1970，可后续升级 connector
 DROP TABLE IF EXISTS dws_sales_realtime;
 CREATE TABLE dws_sales_realtime (
   category STRING,
@@ -80,12 +86,11 @@ CREATE TABLE dws_sales_realtime (
   update_time TIMESTAMP(3)
 ) WITH (
   'connector' = 'clickhouse',
-  'url' = 'jdbc:clickhouse://clickhouse:8123/default',
+  'url' = 'clickhouse://clickhouse:8123',
+  'database-name' = 'default',
   'table-name' = 'dws_sales_realtime',
   'username' = 'default',
-  'password' = '',
-  'sink.batch-size' = '1000',
-  'sink.flush-interval' = '1000'
+  'password' = ''
 );
 
 

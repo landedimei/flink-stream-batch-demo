@@ -1,0 +1,2 @@
+# 仅用于 mysql_produce_orders.py 持续灌数
+pymysql>=1.0.0
